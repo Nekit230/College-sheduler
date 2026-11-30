@@ -1,6 +1,7 @@
 import io
 import re
 import time
+from datetime import datetime, timezone, timedelta
 from urllib.parse import urljoin
 import requests
 from bs4 import BeautifulSoup
@@ -10,6 +11,10 @@ import pdfplumber
 PAGE_URL = "https://sustec.ru/raspisanie-ptk-ul-gagarina-7/"
 GROUP_NAME = "ПР-255/б"
 OUTPUT_FILE = "schedule.txt"
+CHELYABINSK_TZ = timezone(timedelta(hours=5))
+
+# После какого часа переключаться с сегодняшнего расписания на следующее (например, в 17:00 субботы)
+SWITCH_HOUR = 17
 
 BELLS_MON = {"1": "09:25", "2": "11:10", "3": "13:15", "4": "15:00"}
 BELLS_WEEKDAY = {"1": "08:30", "2": "10:15", "3": "12:30", "4": "14:15", "5": "16:00", "6": "17:45"}
@@ -24,6 +29,11 @@ DAYS_SHORT = {
     "СУББОТА": "СБ",
 }
 
+MONTHS_RU = {
+    "янв": 1, "фев": 2, "мар": 3, "апр": 4, "май": 5, "мая": 5,
+    "июн": 6, "июл": 7, "авг": 8, "сен": 9, "окт": 10, "ноя": 11, "дек": 12,
+}
+
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
     "Cache-Control": "no-cache, no-store, must-revalidate",
@@ -35,6 +45,30 @@ def clean_text(text: str | None) -> str:
     if not text:
         return ""
     return re.sub(r"\s+", " ", text.replace("\n", " ")).strip()
+
+
+def extract_date_from_text(text: str, now: datetime) -> datetime.date | None:
+    # Ищем формат вроде "25 нояб", "30 ноября", "1 дек"
+    m = re.search(r"(\d{1,2})\s+([а-яё]{3,})", text.lower())
+    if not m:
+        return None
+    day = int(m.group(1))
+    mon_prefix = m.group(2)[:3]
+    month = MONTHS_RU.get(mon_prefix)
+    if not month:
+        return None
+
+    year = now.year
+    # Обработка перехода через Новый год (декабрь -> январь)
+    if now.month == 12 and month == 1:
+        year += 1
+    elif now.month == 1 and month == 12:
+        year -= 1
+
+    try:
+        return datetime(year, month, day).date()
+    except ValueError:
+        return None
 
 
 def format_header(raw_header: str) -> tuple[str, str]:
@@ -60,21 +94,47 @@ def clean_subject(text: str) -> str:
 
 
 def find_pdf_url() -> str:
-    # Добавляем случайный параметр ?nocache=..., чтобы обойти кеш WordPress на sustec.ru
+    now = datetime.now(CHELYABINSK_TZ)
     fresh_url = f"{PAGE_URL}?nocache={int(time.time())}"
     resp = requests.get(fresh_url, headers=HEADERS, timeout=20)
     resp.raise_for_status()
     soup = BeautifulSoup(resp.text, "html.parser")
 
+    candidates = []
     for a in soup.find_all("a", href=True):
         href = a["href"]
         text = a.get_text(" ", strip=True)
-        if ".pdf" in href.lower():
-            print(f"Найдена ссылка: [{text}] -> {href}")
-            if "1-2" in text.lower() or "1-2" in href.lower():
-                return urljoin(PAGE_URL, href)
+        if ".pdf" in href.lower() and ("1-2" in text.lower() or "1-2" in href.lower()):
+            full_url = urljoin(PAGE_URL, href)
+            parsed_date = extract_date_from_text(text, now) or extract_date_from_text(href, now)
+            candidates.append((parsed_date, text, full_url))
+            print(f"Кандидат: [{text}] | дата={parsed_date} -> {full_url}")
 
-    raise RuntimeError("Ссылка на PDF для 1-2 курсов не найдена.")
+    if not candidates:
+        raise RuntimeError("Ссылки на PDF для 1-2 курсов не найдены.")
+
+    # Если найден только один файл — берём его
+    if len(candidates) == 1:
+        return candidates[0][2]
+
+    # Определяем целевую дату: после SWITCH_HOUR (17:00) интересует уже завтрашний и следующие дни
+    target_date = now.date() + timedelta(days=1) if now.hour >= SWITCH_HOUR else now.date()
+
+    # Отбираем файлы с датой >= target_date и сортируем от ближайшей к дальней
+    dated = [c for c in candidates if c[0] is not None]
+    upcoming = sorted([c for c in dated if c[0] >= target_date], key=lambda x: x[0])
+
+    if upcoming:
+        chosen = upcoming[0]
+        print(f"Выбран актуальный файл: [{chosen[1]}]")
+        return chosen[2]
+
+    # Если все даты в прошлом — берём самый свежий из доступных
+    if dated:
+        chosen = sorted(dated, key=lambda x: x[0])[-1]
+        return chosen[2]
+
+    return candidates[-1][2]
 
 
 def parse_schedule(pdf_bytes: bytes) -> str:
@@ -160,4 +220,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-                                    
