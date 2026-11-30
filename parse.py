@@ -1,11 +1,12 @@
 import io
 import re
 import time
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import urljoin
-import requests
+
 from bs4 import BeautifulSoup
 import pdfplumber
+import requests
 
 # --- НАСТРОЙКИ ---
 PAGE_URL = "https://sustec.ru/raspisanie-ptk-ul-gagarina-7/"
@@ -17,8 +18,22 @@ CHELYABINSK_TZ = timezone(timedelta(hours=5))
 SWITCH_HOUR = 17
 
 BELLS_MON = {"1": "09:25", "2": "11:10", "3": "13:15", "4": "15:00"}
-BELLS_WEEKDAY = {"1": "08:30", "2": "10:15", "3": "12:30", "4": "14:15", "5": "16:00", "6": "17:45"}
-BELLS_SAT = {"1": "08:30", "2": "10:15", "3": "12:10", "4": "13:55", "5": "15:40", "6": "17:25"}
+BELLS_WEEKDAY = {
+    "1": "08:30",
+    "2": "10:15",
+    "3": "12:30",
+    "4": "14:15",
+    "5": "16:00",
+    "6": "17:45",
+}
+BELLS_SAT = {
+    "1": "08:30",
+    "2": "10:15",
+    "3": "12:10",
+    "4": "13:55",
+    "5": "15:40",
+    "6": "17:25",
+}
 
 DAYS_SHORT = {
     "ПОНЕДЕЛЬНИК": "ПН",
@@ -30,12 +45,26 @@ DAYS_SHORT = {
 }
 
 MONTHS_RU = {
-    "янв": 1, "фев": 2, "мар": 3, "апр": 4, "май": 5, "мая": 5,
-    "июн": 6, "июл": 7, "авг": 8, "сен": 9, "окт": 10, "ноя": 11, "дек": 12,
+    "янв": 1,
+    "фев": 2,
+    "мар": 3,
+    "апр": 4,
+    "май": 5,
+    "мая": 5,
+    "июн": 6,
+    "июл": 7,
+    "авг": 8,
+    "сен": 9,
+    "окт": 10,
+    "ноя": 11,
+    "дек": 12,
 }
 
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36",
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        " (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36"
+    ),
     "Cache-Control": "no-cache, no-store, must-revalidate",
     "Pragma": "no-cache",
 }
@@ -47,7 +76,7 @@ def clean_text(text: str | None) -> str:
     return re.sub(r"\s+", " ", text.replace("\n", " ")).strip()
 
 
-def extract_date_from_text(text: str, now: datetime) -> datetime.date | None:
+def extract_date_from_text(text: str, now: datetime) -> date | None:
     # Ищем формат вроде "25 нояб", "30 ноября", "1 дек"
     m = re.search(r"(\d{1,2})\s+([а-яё]{3,})", text.lower())
     if not m:
@@ -104,11 +133,17 @@ def find_pdf_url() -> str:
     for a in soup.find_all("a", href=True):
         href = a["href"]
         text = a.get_text(" ", strip=True)
-        if ".pdf" in href.lower() and ("1-2" in text.lower() or "1-2" in href.lower()):
+        if ".pdf" in href.lower() and (
+            "1-2" in text.lower() or "1-2" in href.lower()
+        ):
             full_url = urljoin(PAGE_URL, href)
-            parsed_date = extract_date_from_text(text, now) or extract_date_from_text(href, now)
+            parsed_date = extract_date_from_text(
+                text, now
+            ) or extract_date_from_text(href, now)
             candidates.append((parsed_date, text, full_url))
-            print(f"Кандидат: [{text}] | дата={parsed_date} -> {full_url}")
+            print(
+                f"Кандидат: [{text}] | дата={parsed_date} -> {full_url}"
+            )
 
     if not candidates:
         raise RuntimeError("Ссылки на PDF для 1-2 курсов не найдены.")
@@ -118,7 +153,11 @@ def find_pdf_url() -> str:
         return candidates[0][2]
 
     # Определяем целевую дату: после SWITCH_HOUR (17:00) интересует уже завтрашний и следующие дни
-    target_date = now.date() + timedelta(days=1) if now.hour >= SWITCH_HOUR else now.date()
+    target_date = (
+        now.date() + timedelta(days=1)
+        if now.hour >= SWITCH_HOUR
+        else now.date()
+    )
 
     # Отбираем файлы с датой >= target_date и сортируем от ближайшей к дальней
     dated = [c for c in candidates if c[0] is not None]
@@ -158,15 +197,19 @@ def parse_schedule(pdf_bytes: bytes) -> str:
                         continue
                     for c_idx, cell in enumerate(row):
                         if cell and GROUP_NAME.lower() in cell.lower():
-                            for sub_row in table[r_idx + 1:]:
+                            for sub_row in table[r_idx + 1 :]:
                                 if not sub_row or len(sub_row) <= c_idx:
                                     break
                                 pair_num = clean_text(sub_row[0])
                                 if not pair_num.isdigit():
                                     break
-                                subject = clean_subject(clean_text(sub_row[c_idx]))
+                                subject = clean_subject(
+                                    clean_text(sub_row[c_idx])
+                                )
                                 room = ""
-                                for next_cell in sub_row[c_idx + 1 : c_idx + 4]:
+                                for next_cell in sub_row[
+                                    c_idx + 1 : c_idx + 4
+                                ]:
                                     val = clean_text(next_cell)
                                     if val:
                                         room = val
@@ -191,7 +234,10 @@ def parse_schedule(pdf_bytes: bytes) -> str:
     lines = [f"[b][c=#C4B5FD]{header_line}[/c][/b]"]
 
     if day_key == "ПОНЕДЕЛЬНИК":
-        lines.append("[b][c=#A78BFA]•[/c][/b] [c=#94A3B8]08:30[/c] [c=#F8FAFC]Классный час[/c]")
+        lines.append(
+            "[b][c=#A78BFA]•[/c][/b] [c=#94A3B8]08:30[/c]"
+            " [c=#F8FAFC]Классный час[/c]"
+        )
 
     if not lessons:
         lines.append("[c=#94A3B8]Пар нет[/c]")
@@ -199,7 +245,10 @@ def parse_schedule(pdf_bytes: bytes) -> str:
         for num, subj, room in lessons:
             time_str = bells.get(num, "")
             room_str = f"  [c=#67E8F9]{room}[/c]" if room else ""
-            lines.append(f"[b][c=#A78BFA]{num}[/c][/b] [c=#94A3B8]{time_str}[/c]{room_str}")
+            lines.append(
+                f"[b][c=#A78BFA]{num}[/c][/b]"
+                f" [c=#94A3B8]{time_str}[/c]{room_str}"
+            )
             lines.append(f"[c=#F8FAFC]{subj}[/c]")
 
     return "\n".join(lines)
@@ -208,7 +257,9 @@ def parse_schedule(pdf_bytes: bytes) -> str:
 def main():
     pdf_url = find_pdf_url()
     print(f"Скачиваю PDF: {pdf_url}")
-    pdf_resp = requests.get(f"{pdf_url}?nocache={int(time.time())}", headers=HEADERS, timeout=30)
+    pdf_resp = requests.get(
+        f"{pdf_url}?nocache={int(time.time())}", headers=HEADERS, timeout=30
+    )
     pdf_resp.raise_for_status()
 
     result = parse_schedule(pdf_resp.content)
