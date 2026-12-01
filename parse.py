@@ -76,7 +76,9 @@ def clean_text(text: str | None) -> str:
 
 
 def extract_date_from_text(text: str, now: datetime) -> date | None:
-    m = re.search(r"(\d{1,2})\s*([а-яё]{3,})", text.lower())
+    # Заменяем "_" и "-" на пробелы, чтобы корректно ловить даты вида "_2 декаб_"
+    normalized = re.sub(r"[_\-]+", " ", text.lower())
+    m = re.search(r"(?<!\d)(\d{1,2})\s+([а-яё]{3,})", normalized)
     if not m:
         return None
     day = int(m.group(1))
@@ -169,29 +171,22 @@ def find_pdf_url() -> str:
     return candidates[-1][2]
 
 
-def extract_pair_num(row: list, group_col: int) -> str | None:
-    """Ищет номер пары (1-6) в первом столбце или слева от столбца группы."""
-    check_indices = [0]
-    if group_col > 0:
-        check_indices.append(group_col - 1)
-
-    for idx in check_indices:
-        if idx < len(row):
-            val = clean_text(row[idx])
-            m = re.match(r"^([1-6])(?:\D|$)", val)
-            if m:
-                return m.group(1)
-    return None
+def extract_pair_num(row: list) -> str | None:
+    if not row:
+        return None
+    val = clean_text(row[0])
+    m = re.match(r"^([1-6])(?:\D|$)", val)
+    return m.group(1) if m else None
 
 
 def is_new_group_header(row: list, group_col: int) -> bool:
-    """Проверяет, не начался ли в этой строке блок следующей группы."""
     row_text = " ".join(clean_text(c) for c in row if c).lower()
     if "ауд" in row_text:
         return True
-    if group_col < len(row):
-        cell_val = clean_text(row[group_col])
-        # Код группы обычно выглядит как "ПО-187/6", "ТО-257/6", "СА-252/6"
+    start = max(1, group_col - 1)
+    end = min(len(row), group_col + 2)
+    for idx in range(start, end):
+        cell_val = clean_text(row[idx])
         if re.match(r"^[А-ЯЁ]{2,4}-\d{2,3}", cell_val):
             return True
     return False
@@ -211,7 +206,6 @@ def parse_schedule(pdf_bytes: bytes) -> str:
                     break
 
         for page in pdf.pages:
-            # Используем оба режима извлечения таблиц на случай тонких линий сетки
             tables = page.extract_tables() or []
             if not tables:
                 tables = page.extract_tables(
@@ -224,27 +218,32 @@ def parse_schedule(pdf_bytes: bytes) -> str:
                         continue
                     for c_idx, cell in enumerate(row):
                         if cell and GROUP_NAME.lower() in clean_text(cell).lower():
-                            print(f"Найдена группа {GROUP_NAME} в строке {r_idx}, колонке {c_idx}")
                             for sub_row in table[r_idx + 1 :]:
                                 if not sub_row:
                                     continue
-                                print(f"  Строка таблицы: {sub_row}")
                                 if is_new_group_header(sub_row, c_idx):
                                     break
 
-                                pair_num = extract_pair_num(sub_row, c_idx)
+                                pair_num = extract_pair_num(sub_row)
                                 if not pair_num:
                                     continue
 
-                                subject_raw = (
-                                    clean_text(sub_row[c_idx])
-                                    if c_idx < len(sub_row)
-                                    else ""
-                                )
+                                # Ищем предмет в столбце группы или на 1 ячейку левее/правее (из-за объединённых ячеек)
+                                subject_raw = ""
+                                subj_col = c_idx
+                                for offset in (0, -1, 1):
+                                    idx = c_idx + offset
+                                    if 1 <= idx < len(sub_row):
+                                        val = clean_text(sub_row[idx])
+                                        if val and not re.fullmatch(r"\d{1,3}|с/з", val.lower()):
+                                            subject_raw = val
+                                            subj_col = idx
+                                            break
+
                                 subject = clean_subject(subject_raw)
 
                                 room = ""
-                                for next_cell in sub_row[c_idx + 1 : c_idx + 4]:
+                                for next_cell in sub_row[subj_col + 1 : subj_col + 5]:
                                     val = clean_text(next_cell)
                                     if val:
                                         room = val
