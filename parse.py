@@ -14,7 +14,6 @@ GROUP_NAME = "ПР-255/б"
 OUTPUT_FILE = "schedule.txt"
 CHELYABINSK_TZ = timezone(timedelta(hours=5))
 
-# После какого часа переключаться с сегодняшнего расписания на следующее (например, в 17:00 субботы)
 SWITCH_HOUR = 17
 
 BELLS_MON = {"1": "09:25", "2": "11:10", "3": "13:15", "4": "15:00"}
@@ -77,8 +76,7 @@ def clean_text(text: str | None) -> str:
 
 
 def extract_date_from_text(text: str, now: datetime) -> date | None:
-    # Ищем формат вроде "25 нояб", "30 ноября", "1 дек"
-    m = re.search(r"(\d{1,2})\s+([а-яё]{3,})", text.lower())
+    m = re.search(r"(\d{1,2})\s*([а-яё]{3,})", text.lower())
     if not m:
         return None
     day = int(m.group(1))
@@ -88,7 +86,6 @@ def extract_date_from_text(text: str, now: datetime) -> date | None:
         return None
 
     year = now.year
-    # Обработка перехода через Новый год (декабрь -> январь)
     if now.month == 12 and month == 1:
         year += 1
     elif now.month == 1 and month == 12:
@@ -148,18 +145,15 @@ def find_pdf_url() -> str:
     if not candidates:
         raise RuntimeError("Ссылки на PDF для 1-2 курсов не найдены.")
 
-    # Если найден только один файл — берём его
     if len(candidates) == 1:
         return candidates[0][2]
 
-    # Определяем целевую дату: после SWITCH_HOUR (17:00) интересует уже завтрашний и следующие дни
     target_date = (
         now.date() + timedelta(days=1)
         if now.hour >= SWITCH_HOUR
         else now.date()
     )
 
-    # Отбираем файлы с датой >= target_date и сортируем от ближайшей к дальней
     dated = [c for c in candidates if c[0] is not None]
     upcoming = sorted([c for c in dated if c[0] >= target_date], key=lambda x: x[0])
 
@@ -168,12 +162,39 @@ def find_pdf_url() -> str:
         print(f"Выбран актуальный файл: [{chosen[1]}]")
         return chosen[2]
 
-    # Если все даты в прошлом — берём самый свежий из доступных
     if dated:
         chosen = sorted(dated, key=lambda x: x[0])[-1]
         return chosen[2]
 
     return candidates[-1][2]
+
+
+def extract_pair_num(row: list, group_col: int) -> str | None:
+    """Ищет номер пары (1-6) в первом столбце или слева от столбца группы."""
+    check_indices = [0]
+    if group_col > 0:
+        check_indices.append(group_col - 1)
+
+    for idx in check_indices:
+        if idx < len(row):
+            val = clean_text(row[idx])
+            m = re.match(r"^([1-6])(?:\D|$)", val)
+            if m:
+                return m.group(1)
+    return None
+
+
+def is_new_group_header(row: list, group_col: int) -> bool:
+    """Проверяет, не начался ли в этой строке блок следующей группы."""
+    row_text = " ".join(clean_text(c) for c in row if c).lower()
+    if "ауд" in row_text:
+        return True
+    if group_col < len(row):
+        cell_val = clean_text(row[group_col])
+        # Код группы обычно выглядит как "ПО-187/6", "ТО-257/6", "СА-252/6"
+        if re.match(r"^[А-ЯЁ]{2,4}-\d{2,3}", cell_val):
+            return True
+    return False
 
 
 def parse_schedule(pdf_bytes: bytes) -> str:
@@ -190,30 +211,45 @@ def parse_schedule(pdf_bytes: bytes) -> str:
                     break
 
         for page in pdf.pages:
+            # Используем оба режима извлечения таблиц на случай тонких линий сетки
             tables = page.extract_tables() or []
+            if not tables:
+                tables = page.extract_tables(
+                    {"vertical_strategy": "text", "horizontal_strategy": "text"}
+                ) or []
+
             for table in tables:
                 for r_idx, row in enumerate(table):
                     if not row:
                         continue
                     for c_idx, cell in enumerate(row):
-                        if cell and GROUP_NAME.lower() in cell.lower():
+                        if cell and GROUP_NAME.lower() in clean_text(cell).lower():
+                            print(f"Найдена группа {GROUP_NAME} в строке {r_idx}, колонке {c_idx}")
                             for sub_row in table[r_idx + 1 :]:
-                                if not sub_row or len(sub_row) <= c_idx:
+                                if not sub_row:
+                                    continue
+                                print(f"  Строка таблицы: {sub_row}")
+                                if is_new_group_header(sub_row, c_idx):
                                     break
-                                pair_num = clean_text(sub_row[0])
-                                if not pair_num.isdigit():
-                                    break
-                                subject = clean_subject(
+
+                                pair_num = extract_pair_num(sub_row, c_idx)
+                                if not pair_num:
+                                    continue
+
+                                subject_raw = (
                                     clean_text(sub_row[c_idx])
+                                    if c_idx < len(sub_row)
+                                    else ""
                                 )
+                                subject = clean_subject(subject_raw)
+
                                 room = ""
-                                for next_cell in sub_row[
-                                    c_idx + 1 : c_idx + 4
-                                ]:
+                                for next_cell in sub_row[c_idx + 1 : c_idx + 4]:
                                     val = clean_text(next_cell)
                                     if val:
                                         room = val
                                         break
+
                                 if subject:
                                     lessons.append((pair_num, subject, room))
                             break
